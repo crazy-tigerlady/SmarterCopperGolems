@@ -17,6 +17,8 @@ Smarter Copper Golems extends normal [Copper Golem behavior](https://minecraft.w
    - `STACK`: merges identical stacks after delivery.
    - `SORT`: prefers matching sorted lanes, slowly fixes existing misplaced matching items, and falls back to unsorted chests when no matching lane has room.
 
+![Sorted Chest](https://puu.sh/KOHOC/93932df937.png)
+
 ## Configuration
 
 The default control item is a copper ingot and costs nothing. Each interaction can use a different item and optionally consume an amount:
