@@ -1,0 +1,23 @@
+# Default mode for a Copper Golem that has not been configured by a player.
+# Valid values: VANILLA, STACK, SORT
+default-mode: SORT
+
+# Item required to configure a Copper Golem's mode. Use a Bukkit Material name.
+# Set amount to 0 to require the item without consuming it.
+interactions:
+  golem-mode:
+    item: COPPER_INGOT
+    amount: 0
+
+  # Item required to toggle a chest between UNSORTED and SORTED.
+  chest-sorting:
+    item: COPPER_INGOT
+    amount: 0
+
+# <existing> in sorted-chest-name is the chest's current Component title (e.g. "Large Chest").
+messages:
+  golem-mode: "<gray>Copper Golem mode: <gold><mode>"
+  chest-mode-sorted: "<gray>Chest mode: <green>sorted</green> <dark_gray>(first column defines sorting)"
+  chest-mode-unsorted: "<gray>Chest mode: <yellow>unsorted</yellow>"
+  insufficient-items: "<red>Need <amount> <item>"
+  sorted-chest-name: "<existing> <gray>(Sorted)</gray>"
