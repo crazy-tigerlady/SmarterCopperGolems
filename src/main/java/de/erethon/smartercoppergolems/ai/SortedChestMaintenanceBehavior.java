@@ -34,6 +34,7 @@ import org.jspecify.annotations.Nullable;
 public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> {
     private static final int HORIZONTAL_RADIUS = 32;
     private static final int VERTICAL_RADIUS = 8;
+    private static final long SEARCH_INTERVAL_TICKS = 10L;
     private static final int INTERACTION_TICKS = 60;
     private static final int BATCH_SIZE = 16;
     private static final long VANILLA_YIELD_TICKS = 140L;
@@ -44,6 +45,7 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
     private State state = State.DONE;
     private int interactionTicks;
     private long nextStartTime;
+    private long nextSearchTime;
     private boolean completedMove;
 
     public SortedChestMaintenanceBehavior(final GolemModeStore modeStore, final ChestRoleStore roleStore) {
@@ -59,11 +61,15 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
             || golem.isLeashed()
             || golem.isPanicking()
             || level.getGameTime() < nextStartTime
+            || level.getGameTime() < nextSearchTime
             || golem.getBrain().getMemory(MemoryModuleType.WALK_TARGET).isPresent()
             || golem.getBrain().getMemory(MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS).isPresent()) {
             return false;
         }
         target = findTarget(level, golem);
+        if (target == null) {
+            nextSearchTime = level.getGameTime() + SEARCH_INTERVAL_TICKS;
+        }
         return target != null;
     }
 
@@ -108,6 +114,8 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
         golem.getBrain().eraseMemory(MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS);
         if (completedMove) {
             nextStartTime = timestamp + VANILLA_YIELD_TICKS;
+        } else {
+            nextSearchTime = timestamp + SEARCH_INTERVAL_TICKS;
         }
         target = null;
         state = State.DONE;

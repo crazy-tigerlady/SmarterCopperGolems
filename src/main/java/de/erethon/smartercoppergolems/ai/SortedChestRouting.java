@@ -1,7 +1,9 @@
 package de.erethon.smartercoppergolems.ai;
 
-import java.util.HashSet;
-import java.util.Set;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import de.erethon.smartercoppergolems.chest.ChestRole;
 import de.erethon.smartercoppergolems.chest.ChestRoleStore;
@@ -30,6 +32,7 @@ public final class SortedChestRouting {
     private static final int VERTICAL_RADIUS = 8;
     private final GolemModeStore modeStore;
     private final ChestRoleStore roleStore;
+    private final Map<CopperGolem, NearbyChestCache> nearbyChestCaches = new WeakHashMap<>();
 
     public SortedChestRouting(final GolemModeStore modeStore, final ChestRoleStore roleStore) {
         this.modeStore = modeStore;
@@ -53,27 +56,45 @@ public final class SortedChestRouting {
     }
 
     private boolean hasMatchingSortedChest(final ServerLevel level, final CopperGolem golem, final ItemStack carried) {
-        Set<BlockPos> visited = new HashSet<>();
+        for (BlockPos position : nearbyChests(level, golem)) {
+            if (isInRange(golem, position)
+                && roleStore.get(level, position) == ChestRole.SORTED
+                && matchingContainer(level, position, carried) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<BlockPos> nearbyChests(final ServerLevel level, final CopperGolem golem) {
+        long gameTime = level.getGameTime();
+        ChunkPos center = ChunkPos.containing(golem.blockPosition());
+        NearbyChestCache cached = nearbyChestCaches.get(golem);
+        if (cached != null
+            && cached.level() == level
+            && cached.gameTime() == gameTime
+            && cached.centerChunkX() == center.x()
+            && cached.centerChunkZ() == center.z()) {
+            return cached.positions();
+        }
+
+        List<BlockPos> positions = new ArrayList<>();
         int chunkRadius = Math.floorDiv(HORIZONTAL_RADIUS, 16) + 1;
-        for (ChunkPos chunkPos : ChunkPos.rangeClosed(ChunkPos.containing(golem.blockPosition()), chunkRadius).toList()) {
+        for (ChunkPos chunkPos : ChunkPos.rangeClosed(center, chunkRadius).toList()) {
             LevelChunk chunk = level.getChunkSource().getChunkNow(chunkPos.x(), chunkPos.z());
             if (chunk == null) {
                 continue;
             }
             for (BlockEntity entity : chunk.getBlockEntities().values()) {
-                if (!(entity instanceof ChestBlockEntity)) {
-                    continue;
-                }
-                BlockPos position = entity.getBlockPos();
-                if (!visited.add(position) || !isInRange(golem, position)) {
-                    continue;
-                }
-                if (roleStore.get(level, position) == ChestRole.SORTED && matchingContainer(level, position, carried) != null) {
-                    return true;
+                if (entity instanceof ChestBlockEntity) {
+                    positions.add(entity.getBlockPos().immutable());
                 }
             }
         }
-        return false;
+
+        List<BlockPos> result = List.copyOf(positions);
+        nearbyChestCaches.put(golem, new NearbyChestCache(level, gameTime, center.x(), center.z(), result));
+        return result;
     }
 
     private static boolean isInRange(final CopperGolem golem, final BlockPos position) {
@@ -97,5 +118,8 @@ public final class SortedChestRouting {
             return null;
         }
         return FilterChest.findLane(container, stack.getItem()).isPresent() ? container : null;
+    }
+
+    private record NearbyChestCache(ServerLevel level, long gameTime, int centerChunkX, int centerChunkZ, List<BlockPos> positions) {
     }
 }
