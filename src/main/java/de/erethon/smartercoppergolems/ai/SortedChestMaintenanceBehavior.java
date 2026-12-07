@@ -1,9 +1,7 @@
 package de.erethon.smartercoppergolems.ai;
 
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 import de.erethon.smartercoppergolems.chest.ChestRole;
 import de.erethon.smartercoppergolems.chest.ChestRoleStore;
@@ -21,13 +19,10 @@ import net.minecraft.world.entity.animal.golem.CopperGolem;
 import net.minecraft.world.entity.animal.golem.CopperGolemState;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.LevelChunk;
 import org.jspecify.annotations.Nullable;
 
 /** Slowly moves one 16-item batch into its labelled lane inside a SORTED chest. */
@@ -246,41 +241,24 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
     private @Nullable Target findTarget(final ServerLevel level, final CopperGolem golem) {
         Target best = null;
         double bestDistance = Double.MAX_VALUE;
-        Set<BlockPos> visited = new HashSet<>();
-        int chunkRadius = Math.floorDiv(HORIZONTAL_RADIUS, 16) + 1;
-        for (ChunkPos chunkPos : ChunkPos.rangeClosed(ChunkPos.containing(golem.blockPosition()), chunkRadius).toList()) {
-            LevelChunk chunk = level.getChunkSource().getChunkNow(chunkPos.x(), chunkPos.z());
-            if (chunk == null) {
+        BlockPos origin = golem.blockPosition();
+        for (BlockPos position : roleStore.getSortedChestsInRange(level, origin, HORIZONTAL_RADIUS, VERTICAL_RADIUS)) {
+            if (roleStore.get(level, position) != ChestRole.SORTED) {
+                roleStore.removeFromIndex(level, position);
                 continue;
             }
-            for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
-                if (!(blockEntity instanceof ChestBlockEntity)) {
-                    continue;
-                }
-                BlockPos position = blockEntity.getBlockPos();
-                if (!visited.add(position) || roleStore.get(level, position) != ChestRole.SORTED || !isInRange(golem, position)) {
-                    continue;
-                }
-                Container container = availableContainer(level, position, null);
-                if (container == null) {
-                    continue;
-                }
-                Optional<FilterChest.Move> move = FilterChest.findMisplacedStack(container);
-                double distance = position.distToCenterSqr(golem.position());
-                if (move.isPresent() && distance < bestDistance) {
-                    best = new Target(position.immutable(), move.get());
-                    bestDistance = distance;
-                }
+            Container container = availableContainer(level, position, null);
+            if (container == null) {
+                continue;
+            }
+            Optional<FilterChest.Move> move = FilterChest.findMisplacedStack(container);
+            double distance = position.distToCenterSqr(golem.position());
+            if (move.isPresent() && distance < bestDistance) {
+                best = new Target(position.immutable(), move.get());
+                bestDistance = distance;
             }
         }
         return best;
-    }
-
-    private static boolean isInRange(final CopperGolem golem, final BlockPos position) {
-        BlockPos origin = golem.blockPosition();
-        return Math.abs(position.getX() - origin.getX()) <= HORIZONTAL_RADIUS
-            && Math.abs(position.getY() - origin.getY()) <= VERTICAL_RADIUS
-            && Math.abs(position.getZ() - origin.getZ()) <= HORIZONTAL_RADIUS;
     }
 
     private static @Nullable Container availableContainer(final ServerLevel level, final BlockPos position, final @Nullable CopperGolem user) {

@@ -2,6 +2,13 @@ package de.erethon.smartercoppergolems.chest;
 
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import de.erethon.smartercoppergolems.SmarterCopperGolems;
 import de.erethon.smartercoppergolems.config.Messages;
 import net.minecraft.core.BlockPos;
@@ -11,10 +18,13 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.chunk.LevelChunk;
 import org.bukkit.NamespacedKey;
 import org.bukkit.block.Block;
+import org.bukkit.Chunk;
 import org.bukkit.block.TileState;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.persistence.PersistentDataType;
@@ -24,6 +34,7 @@ public final class ChestRoleStore {
     private final NamespacedKey roleKey;
     private final NamespacedKey originalNameKey;
     private final Messages messages;
+    private final Map<ServerLevel, Map<Long, Set<BlockPos>>> sortedChestsByChunk = new WeakHashMap<>();
 
     public ChestRoleStore(final SmarterCopperGolems plugin, final Messages messages) {
         this.roleKey = new NamespacedKey(plugin, "chest-role");
@@ -41,6 +52,94 @@ public final class ChestRoleStore {
             return directRole;
         }
         return connectedBlock(block).map(this::readRole).orElse(ChestRole.UNSORTED);
+    }
+
+    public List<BlockPos> getSortedChestsInRange(
+        final ServerLevel level,
+        final BlockPos center,
+        final int horizontalRadius,
+        final int verticalRadius
+    ) {
+        Map<Long, Set<BlockPos>> chunks = sortedChestsByChunk.get(level);
+        if (chunks == null) {
+            return List.of();
+        }
+
+        int minChunkX = Math.floorDiv(center.getX() - horizontalRadius, 16);
+        int maxChunkX = Math.floorDiv(center.getX() + horizontalRadius, 16);
+        int minChunkZ = Math.floorDiv(center.getZ() - horizontalRadius, 16);
+        int maxChunkZ = Math.floorDiv(center.getZ() + horizontalRadius, 16);
+        List<BlockPos> result = new ArrayList<>();
+        for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
+            for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; chunkZ++) {
+                Set<BlockPos> positions = chunks.get(chunkKey(chunkX, chunkZ));
+                if (positions == null) {
+                    continue;
+                }
+                for (BlockPos position : positions) {
+                    if (Math.abs(position.getX() - center.getX()) <= horizontalRadius
+                        && Math.abs(position.getY() - center.getY()) <= verticalRadius
+                        && Math.abs(position.getZ() - center.getZ()) <= horizontalRadius) {
+                        result.add(position);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    public void indexChunk(final Chunk chunk) {
+        if (!(chunk.getWorld() instanceof CraftWorld craftWorld)) {
+            return;
+        }
+        ServerLevel level = craftWorld.getHandle();
+        LevelChunk levelChunk = level.getChunkSource().getChunkNow(chunk.getX(), chunk.getZ());
+        if (levelChunk == null) {
+            return;
+        }
+
+        long chunkKey = chunkKey(chunk.getX(), chunk.getZ());
+        Map<Long, Set<BlockPos>> chunks = sortedChestsByChunk.computeIfAbsent(level, ignored -> new HashMap<>());
+        chunks.remove(chunkKey);
+        for (BlockEntity blockEntity : levelChunk.getBlockEntities().values()) {
+            if (!(blockEntity instanceof ChestBlockEntity)) {
+                continue;
+            }
+            BlockPos position = blockEntity.getBlockPos().immutable();
+            if (get(level, position) == ChestRole.SORTED) {
+                chunks.computeIfAbsent(chunkKey, ignored -> new HashSet<>()).add(position);
+            }
+        }
+        if (chunks.isEmpty()) {
+            sortedChestsByChunk.remove(level);
+        }
+    }
+
+    public void unindexChunk(final Chunk chunk) {
+        if (!(chunk.getWorld() instanceof CraftWorld craftWorld)) {
+            return;
+        }
+        ServerLevel level = craftWorld.getHandle();
+        Map<Long, Set<BlockPos>> chunks = sortedChestsByChunk.get(level);
+        if (chunks == null) {
+            return;
+        }
+        chunks.remove(chunkKey(chunk.getX(), chunk.getZ()));
+        if (chunks.isEmpty()) {
+            sortedChestsByChunk.remove(level);
+        }
+    }
+
+    public void refreshIndexedRole(final Block block) {
+        if (!(block.getWorld() instanceof CraftWorld craftWorld)) {
+            return;
+        }
+        BlockPos position = new BlockPos(block.getX(), block.getY(), block.getZ());
+        setIndexedRole(craftWorld.getHandle(), position, get(block));
+    }
+
+    public void removeFromIndex(final ServerLevel level, final BlockPos position) {
+        setIndexedRole(level, position, ChestRole.UNSORTED);
     }
 
     public ChestRole cycle(final Block block) {
@@ -93,6 +192,13 @@ public final class ChestRoleStore {
             state.getPersistentDataContainer().set(roleKey, PersistentDataType.STRING, role.name());
         }
         state.update(true, false);
+        if (block.getWorld() instanceof CraftWorld craftWorld) {
+            setIndexedRole(
+                craftWorld.getHandle(),
+                new BlockPos(block.getX(), block.getY(), block.getZ()),
+                role
+            );
+        }
         if (role == ChestRole.SORTED) {
             applySortedName(block);
         } else {
@@ -149,6 +255,36 @@ public final class ChestRoleStore {
         }
         BlockPos connected = ChestBlock.getConnectedBlockPos(position, state);
         return java.util.Optional.of(block.getWorld().getBlockAt(connected.getX(), connected.getY(), connected.getZ()));
+    }
+
+    private void setIndexedRole(final ServerLevel level, final BlockPos position, final ChestRole role) {
+        long chunkKey = chunkKey(position.getX() >> 4, position.getZ() >> 4);
+        Map<Long, Set<BlockPos>> chunks = sortedChestsByChunk.get(level);
+        if (role == ChestRole.SORTED) {
+            if (chunks == null) {
+                chunks = new HashMap<>();
+                sortedChestsByChunk.put(level, chunks);
+            }
+            chunks.computeIfAbsent(chunkKey, ignored -> new HashSet<>()).add(position.immutable());
+            return;
+        }
+        if (chunks == null) {
+            return;
+        }
+        Set<BlockPos> positions = chunks.get(chunkKey);
+        if (positions != null) {
+            positions.remove(position);
+            if (positions.isEmpty()) {
+                chunks.remove(chunkKey);
+            }
+        }
+        if (chunks.isEmpty()) {
+            sortedChestsByChunk.remove(level);
+        }
+    }
+
+    private static long chunkKey(final int chunkX, final int chunkZ) {
+        return (chunkX & 0xFFFFFFFFL) | ((chunkZ & 0xFFFFFFFFL) << 32);
     }
 
     public void resetChest(final Block block) {

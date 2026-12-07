@@ -2,12 +2,15 @@ package de.erethon.smartercoppergolems;
 
 import de.erethon.smartercoppergolems.chest.ChestRoleStore;
 import de.erethon.smartercoppergolems.chest.ChestBreakListener;
+import de.erethon.smartercoppergolems.chest.ChestIndexListener;
 import de.erethon.smartercoppergolems.config.InteractionRequirement;
 import de.erethon.smartercoppergolems.config.Messages;
 import de.erethon.smartercoppergolems.golem.CopperGolemBehaviorInstaller;
 import de.erethon.smartercoppergolems.golem.GolemListener;
 import de.erethon.smartercoppergolems.golem.GolemModeStore;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
+import org.bukkit.World;
 import org.bukkit.plugin.java.JavaPlugin;
 import java.util.logging.Logger;
 
@@ -30,6 +33,14 @@ public final class SmarterCopperGolems extends JavaPlugin {
         Bukkit.getPluginManager().registerEvents(
             new ChestBreakListener(chestRoleStore), this
         );
+        Bukkit.getPluginManager().registerEvents(
+            new ChestIndexListener(chestRoleStore), this
+        );
+        for (World world : Bukkit.getWorlds()) {
+            for (Chunk chunk : world.getLoadedChunks()) {
+                chestRoleStore.indexChunk(chunk);
+            }
+        }
         Bukkit.getWorlds().forEach(world -> world.getEntities().forEach(installer::install));
     }
 
