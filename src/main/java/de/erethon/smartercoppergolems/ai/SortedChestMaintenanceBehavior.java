@@ -41,7 +41,8 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
     private int interactionTicks;
     private long nextStartTime;
     private long nextSearchTime;
-    private boolean completedMove;
+    // Both a repaired stack and an overflow handoff count as completed maintenance work.
+    private boolean completedTask;
 
     public SortedChestMaintenanceBehavior(final GolemModeStore modeStore, final ChestRoleStore roleStore) {
         super(Map.of());
@@ -61,9 +62,10 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
             || golem.getBrain().getMemory(MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS).isPresent()) {
             return false;
         }
+        long gameTime = level.getGameTime();
         target = findTarget(level, golem);
         if (target == null) {
-            nextSearchTime = level.getGameTime() + SEARCH_INTERVAL_TICKS;
+            nextSearchTime = gameTime + SEARCH_INTERVAL_TICKS;
         }
         return target != null;
     }
@@ -71,7 +73,7 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
     @Override
     protected void start(final ServerLevel level, final CopperGolem golem, final long timestamp) {
         state = State.TRAVELLING;
-        completedMove = false;
+        completedTask = false;
         suppressVanillaTransport(golem);
     }
 
@@ -107,7 +109,7 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
         golem.getNavigation().stop();
         golem.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
         golem.getBrain().eraseMemory(MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS);
-        if (completedMove) {
+        if (completedTask) {
             nextStartTime = timestamp + VANILLA_YIELD_TICKS;
         } else {
             nextSearchTime = timestamp + SEARCH_INTERVAL_TICKS;
@@ -118,7 +120,8 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
 
     private void travelToChest(final ServerLevel level, final CopperGolem golem) {
         Container container = availableContainer(level, target.position(), null);
-        if (container == null || !isStillMovable(container, target.move())) {
+        FilterChest.Move move = target.move();
+        if (container == null || (move != null && !isStillMovable(container, move))) {
             state = State.DONE;
             return;
         }
@@ -139,7 +142,10 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
     }
 
     private void getFromWrongLane(final ServerLevel level, final CopperGolem golem) {
-        if (activeContainer == null || availableContainer(level, target.position(), golem) == null || !isStillMovable(activeContainer, target.move())) {
+        FilterChest.Move move = target.move();
+        if (activeContainer == null || move == null
+            || availableContainer(level, target.position(), golem) == null
+            || !isStillMovable(activeContainer, move)) {
             state = State.DONE;
             return;
         }
@@ -151,14 +157,14 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
             return;
         }
 
-        ItemStack source = activeContainer.getItem(target.move().sourceSlot());
-        int capacity = target.move().destination().capacityFor(activeContainer, source);
+        ItemStack source = activeContainer.getItem(move.sourceSlot());
+        int capacity = move.destination().capacityFor(activeContainer, source);
         int amount = Math.min(BATCH_SIZE, Math.min(source.getCount(), capacity));
         if (amount <= 0) {
             state = State.DONE;
             return;
         }
-        ItemStack carried = activeContainer.removeItem(target.move().sourceSlot(), amount);
+        ItemStack carried = activeContainer.removeItem(move.sourceSlot(), amount);
         activeContainer.setChanged();
         golem.setItemSlot(EquipmentSlot.MAINHAND, carried);
         golem.setGuaranteedDrop(EquipmentSlot.MAINHAND);
@@ -168,7 +174,8 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
     }
 
     private void putIntoCorrectLane(final ServerLevel level, final CopperGolem golem) {
-        if (activeContainer == null || availableContainer(level, target.position(), golem) == null) {
+        FilterChest.Move move = target.move();
+        if (activeContainer == null || move == null || availableContainer(level, target.position(), golem) == null) {
             state = State.DONE;
             return;
         }
@@ -181,8 +188,8 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
         }
 
         ItemStack carried = golem.getMainHandItem();
-        FilterChest.insert(activeContainer, target.move().destination(), carried);
-        boolean returnedToSource = carried.isEmpty() || returnItemToSource(activeContainer, target.move().sourceSlot(), carried);
+        FilterChest.insert(activeContainer, move.destination(), carried);
+        boolean returnedToSource = carried.isEmpty() || returnItemToSource(activeContainer, move.sourceSlot(), carried);
         if (!returnedToSource) {
             activeContainer.setChanged();
             state = State.DONE;
@@ -190,7 +197,7 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
         }
         activeContainer.setChanged();
         golem.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
-        completedMove = true;
+        completedTask = true;
         state = State.DONE;
     }
 
@@ -238,9 +245,11 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
         golem.setState(CopperGolemState.IDLE);
     }
 
+    // Find repair and overflow tasks without modifying containers during the search.
     private @Nullable Target findTarget(final ServerLevel level, final CopperGolem golem) {
-        Target best = null;
-        double bestDistance = Double.MAX_VALUE;
+        Target bestMove = null;
+        double bestMoveDistance = Double.MAX_VALUE;
+        // Search only the indexed sorted chests in the golem's existing maintenance range.
         BlockPos origin = golem.blockPosition();
         for (BlockPos position : roleStore.getSortedChestsInRange(level, origin, HORIZONTAL_RADIUS, VERTICAL_RADIUS)) {
             if (roleStore.get(level, position) != ChestRole.SORTED) {
@@ -251,14 +260,15 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
             if (container == null) {
                 continue;
             }
+            // Repairs remain eligible on every search, independently of the normalization timer.
             Optional<FilterChest.Move> move = FilterChest.findMisplacedStack(container);
             double distance = position.distToCenterSqr(golem.position());
-            if (move.isPresent() && distance < bestDistance) {
-                best = new Target(position.immutable(), move.get());
-                bestDistance = distance;
+            if (move.isPresent() && distance < bestMoveDistance) {
+                bestMove = new Target(position.immutable(), move.get());
+                bestMoveDistance = distance;
             }
         }
-        return best;
+        return bestMove;
     }
 
     private static @Nullable Container availableContainer(final ServerLevel level, final BlockPos position, final @Nullable CopperGolem user) {
@@ -284,6 +294,6 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
         DONE
     }
 
-    private record Target(BlockPos position, FilterChest.Move move) {
+    private record Target(BlockPos position, FilterChest.@Nullable Move move) {
     }
 }

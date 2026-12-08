@@ -219,74 +219,128 @@ public final class FilterChest {
     }
 
     public static void normalizeLane(Container container, Lane lane, Item item, boolean protectLabels) {
-        if (!needsNormalization(container, lane, item)) { return; };
-        for (int left = lane.firstSlot(); left <= lane.lastSlot(); left++) {
-
-            if (protectLabels && isLabelSlot(left) > 0) {
-                if (!canUseLabelAsStorage(container, left)) continue;
-            }
-
-            ItemStack leftStack = container.getItem(left);
-            if (!leftStack.is(item)) continue;
-
-            int max = container.getMaxStackSize(leftStack);
-
-            for (int right = left + 1; right <= lane.lastSlot() && leftStack.getCount() < max; right++) {
-
-                ItemStack rightStack = container.getItem(right);
-
-                if (!ItemStack.isSameItemSameComponents(leftStack, rightStack)) continue;
-
-                final int availableCapacity = max - leftStack.getCount();
-                int move = Math.min(availableCapacity, rightStack.getCount());
-
-                leftStack.grow(move);
-                rightStack.shrink(move);
-
-                container.setItem(right, rightStack.isEmpty() ? ItemStack.EMPTY : rightStack);
-            }
-
-            container.setItem(left, leftStack);
+        // Convert the lane bounds into an ordered slot list for the shared normalizer.
+        List<Integer> slots = new ArrayList<>();
+        for (int slot = lane.firstSlot(); slot <= lane.lastSlot(); slot++) {
+            slots.add(slot);
         }
+        // Later slots can supply items only to earlier slots in this lane.
+        normalizeSlots(container, slots, item, protectLabels);
     }
 
     public static void normalizeItem(final Container container, final Item item, final boolean protectLabels) {
-        for (Lane lane : allAvailableLanes(container)) {
-            normalizeLane(container, lane, item, protectLabels);
-        }
+        // Preserve the existing API for callers that do not need to know whether anything changed.
+        normalizeItemChanged(container, item, protectLabels);
     }
 
-    private static List<Lane> allAvailableLanes(Container container) {
-        List<Lane> lanes = new ArrayList<>();
-
+    // Return whether normalization moved at least one item, for callers that need change tracking.
+    private static boolean normalizeItemChanged(final Container container, final Item item, final boolean protectLabels) {
+        boolean changed = false;
+        // Resolve each row independently because its labels may allow a different area.
         for (int row = 0; row < container.getContainerSize() / ROW_WIDTH; row++) {
-            for (ChestRowArea area : ChestRowArea.values()) {
-                if (area == ChestRowArea.NOT_FOUND) continue;
-                lanes.add(new Lane(row, area));
-            }
-        }
-        return lanes;
-    }
-
-    private static boolean needsNormalization(Container container, Lane lane, Item item) {
-        int lastSeenCount = -1;
-        for (int slot = lane.firstSlot(); slot <= lane.lastSlot(); slot++) {
-
-            ItemStack stack = container.getItem(slot);
-            if (!stack.is(item)) continue;
-
-            int count = stack.getCount();
-
-            if (lastSeenCount == -1) {
-                lastSeenCount = count;
+            if (!protectLabels) {
+                // Without protected labels, every slot in this row may join the same pool.
+                List<Integer> slots = slotsInRange(row * ROW_WIDTH, (row + 1) * ROW_WIDTH - 1);
+                changed |= normalizeSlots(container, slots, item, false);
                 continue;
             }
 
-            if (count < container.getMaxStackSize(stack)) {
-                return true;
+            // Use a one-item template to identify matching labels without changing chest contents.
+            ChestRowArea area = rowArea(container, new ItemStack(item, 1), row);
+            if (area == ChestRowArea.NOT_FOUND) {
+                continue;
             }
+            // Ignore unrelated areas, including overlapping ranges that do not match these labels.
+            changed |= normalizeSlots(container, slotsForArea(row, area), item, true);
         }
-        return false;
+        return changed;
+    }
+
+    private static List<Integer> slotsForArea(final int row, final ChestRowArea area) {
+        // Convert row-relative lane positions to absolute container slot indices.
+        int rowStart = row * ROW_WIDTH;
+        if (area == ChestRowArea.FIRST_OR_THIRD) {
+            // Treat slots 0-2 and 6-8 as one ordered pool, while excluding the different label at 3.
+            List<Integer> slots = slotsInRange(rowStart, rowStart + 2);
+            slots.addAll(slotsInRange(rowStart + 6, rowStart + 8));
+            return slots;
+        }
+
+        // Other lane types are contiguous and expose their bounds as row-relative indices.
+        return slotsInRange(rowStart + area.firstSlot(), rowStart + area.lastSlot());
+    }
+
+    private static List<Integer> slotsInRange(final int firstSlot, final int lastSlot) {
+        List<Integer> slots = new ArrayList<>();
+        // The end index is inclusive; ascending order defines which stacks are filled first.
+        for (int slot = firstSlot; slot <= lastSlot; slot++) {
+            slots.add(slot);
+        }
+        return slots;
+    }
+
+    private static boolean normalizeSlots(final Container container, final List<Integer> slots, final Item item, final boolean protectLabels) {
+        boolean changed = false;
+        // Earlier slots are destinations, including empty storage slots within the selected lane.
+        for (int leftIndex = 0; leftIndex < slots.size(); leftIndex++) {
+            int leftSlot = slots.get(leftIndex);
+            ItemStack leftStack = container.getItem(leftSlot);
+            if (!leftStack.isEmpty() && !leftStack.is(item)) {
+                continue;
+            }
+
+            // Pull matching items only from later slots in this label-selected lane.
+            for (int rightIndex = leftIndex + 1; rightIndex < slots.size(); rightIndex++) {
+                int rightSlot = slots.get(rightIndex);
+                ItemStack rightStack = container.getItem(rightSlot);
+                // Empty destinations accept the first compatible donor; partial stacks require a match.
+                if (!leftStack.isEmpty() && !ItemStack.isSameItemSameComponents(leftStack, rightStack)) {
+                    continue;
+                }
+                // Items with different components cannot be merged, even if their base item matches.
+                if (rightStack.isEmpty() || !rightStack.is(item)) {
+                    continue;
+                }
+
+                // A protected label may donate only its excess; non-label sources may be emptied.
+                int movable = movableItemCount(rightStack, rightSlot, protectLabels);
+                // Respect the destination's stack limit, including containers with custom limits.
+                int max = container.getMaxStackSize(rightStack);
+                int freeSpace = leftStack.isEmpty() ? max : container.getMaxStackSize(leftStack) - leftStack.getCount();
+                // Move no more than both the destination can accept and the source is allowed to give.
+                int moved = Math.min(freeSpace, movable);
+                if (moved == 0) {
+                    continue;
+                }
+
+                // Create a destination stack when filling an earlier empty storage slot.
+                if (leftStack.isEmpty()) {
+                    leftStack = rightStack.copy();
+                    leftStack.setCount(moved);
+                } else {
+                    // Update the existing destination by the same amount removed from the source.
+                    leftStack.grow(moved);
+                }
+                rightStack.shrink(moved);
+                // Write the destination and preserve the canonical empty representation.
+                container.setItem(leftSlot, leftStack);
+                container.setItem(rightSlot, rightStack.isEmpty() ? ItemStack.EMPTY : rightStack);
+                changed = true;
+                // A newly filled stack is ready to accept more compatible items only if it has room.
+                if (leftStack.getCount() >= container.getMaxStackSize(leftStack)) {
+                    break;
+                }
+            }
+
+        }
+        return changed;
+    }
+
+    private static int movableItemCount(final ItemStack stack, final int slot, final boolean protectLabels) {
+        // Leave the label's required single item in place when labels are protected.
+        int minimumRemaining = protectLabels && isLabelSlot(slot) > 0 ? 1 : 0;
+        // Empty and one-item labels therefore have no transferable contents.
+        return Math.max(0, stack.getCount() - minimumRemaining);
     }
 
     private static int isLabelSlot(final int slot) {
