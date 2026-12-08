@@ -98,6 +98,8 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
             travelToChest(level, golem);
         } else if (state == State.GETTING) {
             getFromWrongLane(level, golem);
+        } else if (state == State.OVERFLOWING) {
+            takeOverflowStack(level, golem);
         } else if (state == State.DROPPING) {
             putIntoCorrectLane(level, golem);
         }
@@ -121,7 +123,10 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
     private void travelToChest(final ServerLevel level, final CopperGolem golem) {
         Container container = availableContainer(level, target.position(), null);
         FilterChest.Move move = target.move();
-        if (container == null || (move != null && !isStillMovable(container, move))) {
+        Integer overflowSourceSlot = target.overflowSourceSlot();
+        if (container == null
+            || (move != null && !isStillMovable(container, move))
+            || (overflowSourceSlot != null && !FilterChest.isOverflowStack(container, overflowSourceSlot))) {
             state = State.DONE;
             return;
         }
@@ -138,7 +143,8 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
         golem.setOpenedChestPos(target.position());
         golem.setState(CopperGolemState.GETTING_ITEM);
         interactionTicks = 0;
-        state = State.GETTING;
+        // Select the task only after the golem reaches and opens the chest.
+        state = move != null ? State.GETTING : State.OVERFLOWING;
     }
 
     private void getFromWrongLane(final ServerLevel level, final CopperGolem golem) {
@@ -171,6 +177,47 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
         golem.setState(CopperGolemState.DROPPING_ITEM);
         interactionTicks = 0;
         state = State.DROPPING;
+    }
+
+    private void takeOverflowStack(final ServerLevel level, final CopperGolem golem) {
+        // Read the source slot selected during the non-mutating search.
+        Integer sourceSlot = target.overflowSourceSlot();
+        // Abort if the chest or candidate changed while the golem was travelling.
+        if (activeContainer == null || sourceSlot == null
+            || availableContainer(level, target.position(), golem) == null
+            || !FilterChest.isOverflowStack(activeContainer, sourceSlot)) {
+            state = State.DONE;
+            return;
+        }
+        // Keep the golem at the source chest during its item-get interaction.
+        holdStill(golem, target.position());
+        // Play the same pickup sound used by ordinary maintenance retrieval.
+        if (++interactionTicks == 9) {
+            golem.playSound(SoundEvents.COPPER_GOLEM_ITEM_GET);
+        }
+        // Wait for the full interaction window before removing anything.
+        if (interactionTicks < INTERACTION_TICKS) {
+            return;
+        }
+
+        // Take only one normal copper-golem batch so vanilla can route it safely.
+        ItemStack source = activeContainer.getItem(sourceSlot);
+        int amount = Math.min(BATCH_SIZE, source.getCount());
+        // Remove the bounded batch from the chest into the golem's hand.
+        ItemStack carried = activeContainer.removeItem(sourceSlot, amount);
+        // Leave the chest and golem inventory in sync before relinquishing control.
+        activeContainer.setChanged();
+        // Preserve the item if the golem dies before vanilla can deliver it.
+        golem.setItemSlot(EquipmentSlot.MAINHAND, carried);
+        golem.setGuaranteedDrop(EquipmentSlot.MAINHAND);
+        // Clear the source-chest target so delivery tracking cannot mistake it for the destination.
+        golem.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
+        // Let vanilla transport select another sorted lane or its ordinary-chest fallback.
+        golem.getBrain().eraseMemory(MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS);
+        // Mark this as completed work so maintenance yields to transport afterward.
+        completedTask = true;
+        // Stop maintenance; the carried batch is now owned by the golem and vanilla routing.
+        state = State.DONE;
     }
 
     private void putIntoCorrectLane(final ServerLevel level, final CopperGolem golem) {
@@ -249,6 +296,8 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
     private @Nullable Target findTarget(final ServerLevel level, final CopperGolem golem) {
         Target bestMove = null;
         double bestMoveDistance = Double.MAX_VALUE;
+        Target bestOverflow = null;
+        double bestOverflowDistance = Double.MAX_VALUE;
         // Search only the indexed sorted chests in the golem's existing maintenance range.
         BlockPos origin = golem.blockPosition();
         for (BlockPos position : roleStore.getSortedChestsInRange(level, origin, HORIZONTAL_RADIUS, VERTICAL_RADIUS)) {
@@ -264,11 +313,18 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
             Optional<FilterChest.Move> move = FilterChest.findMisplacedStack(container);
             double distance = position.distToCenterSqr(golem.position());
             if (move.isPresent() && distance < bestMoveDistance) {
-                bestMove = new Target(position.immutable(), move.get());
+                bestMove = new Target(position.immutable(), move.get(), null);
                 bestMoveDistance = distance;
             }
+            // Overflow handoffs are considered only when no local lane can accept the stack.
+            Optional<Integer> overflowSourceSlot = FilterChest.findOverflowStack(container);
+            if (overflowSourceSlot.isPresent() && distance < bestOverflowDistance) {
+                bestOverflow = new Target(position.immutable(), null, overflowSourceSlot.get());
+                bestOverflowDistance = distance;
+            }
         }
-        return bestMove;
+        // Prefer local repairs; overflow handoffs are a fallback when no lane can accept the stack.
+        return bestMove != null ? bestMove : bestOverflow;
     }
 
     private static @Nullable Container availableContainer(final ServerLevel level, final BlockPos position, final @Nullable CopperGolem user) {
@@ -290,10 +346,15 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
     private enum State {
         TRAVELLING,
         GETTING,
+        OVERFLOWING,
         DROPPING,
         DONE
     }
 
-    private record Target(BlockPos position, FilterChest.@Nullable Move move) {
+    private record Target(
+        BlockPos position,
+        FilterChest.@Nullable Move move,
+        @Nullable Integer overflowSourceSlot
+    ) {
     }
 }

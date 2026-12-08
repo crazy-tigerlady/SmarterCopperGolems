@@ -92,6 +92,56 @@ public final class FilterChest {
         return Optional.empty();
     }
 
+    /** Finds a misplaced stack whose matching lane in this chest has no remaining capacity. */
+    public static Optional<Integer> findOverflowStack(final Container container) {
+        // Check each ordinary storage slot for an item that must be routed elsewhere.
+        for (int sourceSlot = 0; sourceSlot < container.getContainerSize(); sourceSlot++) {
+            // Return the first misplaced stack whose local matching lane is full.
+            if (isOverflowStack(container, sourceSlot)) {
+                return Optional.of(sourceSlot);
+            }
+        }
+        // No stack needs to be handed back to vanilla transport.
+        return Optional.empty();
+    }
+
+    /** Rechecks that a candidate still belongs to a full matching lane and is misplaced. */
+    public static boolean isOverflowStack(final Container container, final int sourceSlot) {
+        // Reject invalid indices and reserved label slots before inspecting contents.
+        if (sourceSlot < 0 || sourceSlot >= container.getContainerSize() || isLabelSlot(sourceSlot) > 0) {
+            return false;
+        }
+        // Read the candidate stack from its current source slot.
+        ItemStack source = container.getItem(sourceSlot);
+        // Empty slots cannot be overflow sources.
+        if (source.isEmpty()) {
+            return false;
+        }
+        // A stack with any local capacity can still be repaired inside this chest.
+        if (findLane(container, source).isPresent()) {
+            return false;
+        }
+
+        // Check every row because the same item may be labelled in more than one row.
+        boolean hasMatchingLane = false;
+        for (int row = 0; row < container.getContainerSize() / ROW_WIDTH; row++) {
+            // Resolve this row's lane for the candidate item, if one is configured.
+            ChestRowArea area = rowArea(container, source, row);
+            // Ignore rows that do not label this item.
+            if (area == ChestRowArea.NOT_FOUND) {
+                continue;
+            }
+            // Remember that the item has a configured destination in this chest.
+            hasMatchingLane = true;
+            // A stack already inside any matching lane is not misplaced overflow.
+            if (slotsForArea(row, area).contains(sourceSlot)) {
+                return false;
+            }
+        }
+        // Only misplaced items with a configured but full local lane are handed off.
+        return hasMatchingLane;
+    }
+
     // insert item into lane of container
     public static int insert(final Container container, final Lane lane, final ItemStack stack) {
         // number of inserted items
