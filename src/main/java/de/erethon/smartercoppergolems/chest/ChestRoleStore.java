@@ -80,6 +80,12 @@ public final class ChestRoleStore {
             state.getPersistentDataContainer().remove(roleKey);
             originalName = state.getPersistentDataContainer().get(originalNameKey, PersistentDataType.STRING);
             state.getPersistentDataContainer().remove(originalNameKey);
+            if (originalName != null && !originalName.equals(NO_CUSTOM_NAME)) {
+                String jsonLower = originalName.toLowerCase();
+                if (jsonLower.matches(".*\\(.*sorted.*\\).*")) {
+                    originalName = NO_CUSTOM_NAME;
+                }
+            }
         } else {
             if (!state.getPersistentDataContainer().has(originalNameKey, PersistentDataType.STRING)) {
                 state.getPersistentDataContainer().set(originalNameKey, PersistentDataType.STRING, serializeOriginalName(block));
@@ -143,5 +149,9 @@ public final class ChestRoleStore {
         }
         BlockPos connected = ChestBlock.getConnectedBlockPos(position, state);
         return java.util.Optional.of(block.getWorld().getBlockAt(connected.getX(), connected.getY(), connected.getZ()));
+    }
+
+    public void resetChest(final Block block) {
+        writeRole(block, ChestRole.UNSORTED);
     }
 }
