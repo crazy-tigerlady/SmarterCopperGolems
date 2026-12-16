@@ -276,7 +276,7 @@ public final class SortedChestMaintenanceBehavior extends Behavior<CopperGolem> 
     }
 
     private static boolean isWithinInteractionRange(final CopperGolem golem, final BlockPos position) {
-        return golem.position().distanceToSqr(position.getCenter()) <= 4.0;
+        return position.distToCenterSqr(golem.position()) <= 4.0;
     }
 
     private static void suppressVanillaTransport(final CopperGolem golem) {

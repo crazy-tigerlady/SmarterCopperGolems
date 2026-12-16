@@ -8,7 +8,7 @@ import org.bukkit.inventory.ItemStack;
 /** Item and optional held-stack cost for a player interaction. */
 public record InteractionRequirement(Material item, int amount) {
     public static InteractionRequirement load(final FileConfiguration config, final String path) {
-        Material item = Material.matchMaterial(config.getString(path + ".item", "COPPER_INGOT"), true);
+        Material item = Material.matchMaterial(config.getString(path + ".item", "COPPER_INGOT"));
         if (item == null || item.isAir()) {
             item = Material.COPPER_INGOT;
         }

@@ -21,7 +21,7 @@ java {
 }
 
 dependencies {
-    paperweight.paperDevBundle("26.1.2.build.+")
+    paperweight.paperDevBundle("26.3.build.+")
 }
 
 paperweight {
@@ -37,12 +37,12 @@ tasks {
     }
 
     runServer {
-        minecraftVersion("26.1.2")
+        minecraftVersion("26.3")
     }
     bukkit {
         load = BukkitPluginDescription.PluginLoadOrder.STARTUP
         main = "de.erethon.smartercoppergolems.SmarterCopperGolems"
-        apiVersion = "26.1"
+        apiVersion = "26.3"
         authors = listOf("Malfrador")
         name = "SmarterCopperGolems"
         version = project.version.toString()
